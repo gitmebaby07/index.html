@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <script src="https://cdn.jsdelivr.net/npm/phaser@3.60.0/dist/phaser-arcade-physics.min.js"></script>
+</head>
+<body>
+    <div id="game-container"></div>
+    <script>
+        // 1. GLOBAL STATE (Outside the functions)
+        let lastAIRequestTime = 0;
+        let aiCooldown = 500;
+        let currentAIAction = 'IDLE';
+
+        const config = {
+            type: Phaser.AUTO,
+            width: 800,
+            height: 600,
+            parent: 'game-container',
+            physics: {
+                default: 'arcade',
+                arcade: { gravity: { y: 800 }, debug: false }
+            },
+            scene: { preload, create, update }
+        };
+
+        const game = new Phaser.Game(config);
+
+        function preload() {
+            this.load.image('sky', 'https://labs.phaser.io/assets/skies/space3.png');
+            this.load.image('ground', 'https://labs.phaser.io/assets/sprites/platform.png');
+            this.load.image('player', 'https://labs.phaser.io/assets/sprites/phaser-dude.png');
+        }
+
+        function create() {
+            this.add.image(400, 300, 'sky');
+            const platforms = this.physics.add.staticGroup();
+            platforms.create(400, 568, 'ground').setScale(2).refreshBody();
+
+            // Player Setup
+            this.player = this.physics.add.sprite(100, 450, 'player');
+            this.player.setCollideWorldBounds(true);
+            this.player.setDragX(1000); // Prevents sliding
+
+            // Bot Setup (The Blue Box)
+            this.bot = this.add.rectangle(700, 450, 40, 40, 0x0000ff);
+            this.physics.add.existing(this.bot);
+            this.bot.body.setCollideWorldBounds(true);
+            this.bot.body.setDragX(500);
+
+            // Health Setup
+            this.botHealth = 100;
+            this.healthText = this.add.text(20, 20, 'Bot HP: 100', { fontSize: '24px', fill: '#fff' });
+
+            // Physics Rules
+            this.physics.add.collider(this.player, platforms);
+            this.physics.add.collider(this.bot, platforms);
+            this.physics.add.collider(this.player, this.bot);
+
+            // Keys
+            this.cursors = this.input.keyboard.createCursorKeys();
+            this.keys = this.input.keyboard.addKeys('J,K,L');
+        }
+
+        function update() {
+            // STOP if bot is gone
+            if (!this.bot || !this.bot.active) return;
+
+            // --- 1. PLAYER CONTROLS ---
+            if (this.cursors.left.isDown) { this.player.setVelocityX(-250); }
+            else if (this.cursors.right.isDown) { this.player.setVelocityX(250); }
+
+            if (this.cursors.up.isDown && this.player.body.touching.down) {
+                this.player.setVelocityY(-500);
+            }
+
+            // --- 2. THE HP FIX (NO NEGATIVES) ---
+            if (this.keys.J.isDown) {
+                this.player.setTint(0xffff00);
+                let dist = Phaser.Math.Distance.Between(this.player.x, this.player.y, this.bot.x, this.bot.y);
+
+                if (dist < 70) {
+                    // Force the number to stay between 0 and 100
+                    this.botHealth = Math.max(0, this.botHealth - 0.4);
+
+                    if (this.botHealth <= 0) {
+                        this.botHealth = 0; // Hard lock
+                        this.healthText.setText('BOT DEFEATED!');
+                        this.bot.destroy();
+                    } else {
+                        this.healthText.setText('Bot HP: ' + Math.ceil(this.botHealth));
+                    }
+                }
+            } else {
+                this.player.clearTint();
+            }
+
+            // --- 3. AI LOGIC (REPLACES AUTO-FOLLOW) ---
+            let currentTime = this.time.now;
+            if (currentTime > lastAIRequestTime + aiCooldown) {
+                lastAIRequestTime = currentTime;
+
+                const state = { botX: this.bot.x, playerX: this.player.x };
+
+                getAIMove(state).then(action => {
+                    currentAIAction = action;
+                });
+            }
+
+            // Execute the AI's command
+            if (currentAIAction === 'MOVE_LEFT') { this.bot.body.setVelocityX(-150); }
+            else if (currentAIAction === 'MOVE_RIGHT') { this.bot.body.setVelocityX(150); }
+            else { this.bot.body.setVelocityX(0); } // Stop moving if no command
+        }
+
+        // --- 4. THE COMMUNICATION BRIDGE ---
+        async function getAIMove(gameState) {
+            try {
+                const response = await fetch('http://localhost:8000/move', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(gameState)
+                });
+                const data = await response.json();
+                return data.action;
+            } catch (e) {
+                return 'IDLE';
+            }
+        }
+    </script>
+</body>
+</html>
